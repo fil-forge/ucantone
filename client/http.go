@@ -27,9 +27,9 @@ func NewHTTP(serviceURL *url.URL, options ...HTTPOption) (*HTTPClient, error) {
 	for _, opt := range options {
 		opt(&cfg)
 	}
-	if cfg.retry {
+	if cfg.retrying {
 		retrying := *cfg.client
-		retrying.Transport = &RetryTransport{Base: cfg.client.Transport, Jitter: DefaultRetryJitter}
+		retrying.Transport = newRetryTransport(cfg.client.Transport, cfg.retry)
 		cfg.client = &retrying
 	}
 	c := New(&httpTransport{cfg.client, serviceURL}, cfg.codec)

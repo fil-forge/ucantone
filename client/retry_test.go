@@ -87,6 +87,43 @@ func TestWithRetryRetries(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestWithRetryPassesItsOptions pins that NewHTTP builds the transport from
+// WithRetry's options: a budget shorter than the first delay leaves no retry.
+func TestWithRetryPassesItsOptions(t *testing.T) {
+	gate := &errorPageGate{failures: 1, status: http.StatusServiceUnavailable}
+	inv := echoThrough(t, gate)
+	c, err := NewHTTP(testutil.Must(url.Parse("http://localhost"))(t),
+		WithHTTPClient(&http.Client{Transport: gate}),
+		WithRetry(RetryBudget(time.Nanosecond)),
+	)
+	require.NoError(t, err)
+
+	_, err = c.Execute(execution.NewRequest(t.Context(), inv))
+
+	var statusErr *transport.HTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+}
+
+func TestWithRetryOptions(t *testing.T) {
+	base := &errorPageGate{}
+	cases := []struct {
+		name    string
+		options []RetryOption
+		want    RetryTransport
+	}{
+		{"no options", nil, RetryTransport{Base: base, Jitter: DefaultRetryJitter}},
+		{"RetryBudget", []RetryOption{RetryBudget(time.Minute)}, RetryTransport{Base: base, Budget: time.Minute, Jitter: DefaultRetryJitter}},
+		{"RetryDelays", []RetryOption{RetryDelays(time.Second, 10*time.Second)}, RetryTransport{Base: base, FirstDelay: time.Second, MaxDelay: 10 * time.Second, Jitter: DefaultRetryJitter}},
+		{"RetryJitter", []RetryOption{RetryJitter(0.3)}, RetryTransport{Base: base, Jitter: 0.3}},
+		{"RetryJitter of zero", []RetryOption{RetryJitter(0)}, RetryTransport{Base: base}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, *newRetryTransport(base, tc.options))
+		})
+	}
+}
+
 // TestRetryTransportCoversADeploy pins the total wait with every delay at the
 // short end of its jitter: it must outlast a deploy's gap (14 seconds
 // observed on a single-instance service) with room to spare, and stay within
