@@ -14,10 +14,14 @@ const (
 	// DefaultRetryBudget is how long a [RetryTransport] keeps retrying a
 	// request when its Budget is unset.
 	DefaultRetryBudget = 45 * time.Second
-	// retryFirstDelay is the delay before the first retry, doubling after
-	// each, up to retryMaxDelay; each delay is jittered (see retryDelay).
-	retryFirstDelay = 500 * time.Millisecond
-	retryMaxDelay   = 8 * time.Second
+	// DefaultRetryFirstDelay is the delay before the first retry when
+	// FirstDelay is unset.
+	DefaultRetryFirstDelay = 500 * time.Millisecond
+	// DefaultRetryMaxDelay caps the delay between retries when MaxDelay is
+	// unset.
+	DefaultRetryMaxDelay = 8 * time.Second
+	// DefaultRetryJitter is the Jitter [WithRetry] uses.
+	DefaultRetryJitter = 0.5
 )
 
 // RetryTransport is an http.RoundTripper that sends a request again, with
@@ -40,6 +44,17 @@ type RetryTransport struct {
 	Base http.RoundTripper
 	// Budget is how long to keep retrying; zero means DefaultRetryBudget.
 	Budget time.Duration
+	// FirstDelay is the delay before the first retry, doubling after each
+	// one up to MaxDelay; zero means DefaultRetryFirstDelay and
+	// DefaultRetryMaxDelay.
+	FirstDelay time.Duration
+	MaxDelay   time.Duration
+	// Jitter is the share of each delay drawn at random, from 0 to 1: a
+	// delay d becomes a random time between (1-Jitter)·d and d, so requests
+	// that failed together do not all retry together. Zero keeps every delay
+	// exact; values outside 0 to 1 count as the nearest bound, and NaN as 0.
+	// WithRetry uses DefaultRetryJitter.
+	Jitter float64
 
 	// now, sleep and jitter are the test seams: sleep waits for d or until
 	// ctx ends, jitter returns a random duration in [0, n).
@@ -50,8 +65,10 @@ type RetryTransport struct {
 
 var _ http.RoundTripper = (*RetryTransport)(nil)
 
-// WithRetry sends the client's requests through a [RetryTransport] wrapped
-// around the transport of its HTTP client (see [WithHTTPClient]).
+// WithRetry sends the client's requests through a [RetryTransport] with the
+// default delays and DefaultRetryJitter, wrapped around the transport of its
+// HTTP client (see [WithHTTPClient]). For other settings, give the client an
+// http.Client whose transport is a RetryTransport configured as needed.
 func WithRetry() HTTPOption {
 	return func(cfg *httpClientConfig) {
 		cfg.retry = true
@@ -86,12 +103,30 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// retryDelay is the wait after the n'th failed attempt: retryFirstDelay
-// doubling up to retryMaxDelay, and of that a random amount between half and
-// all of it, so requests that failed together do not all retry together.
+// retryDelay is the wait after the n'th failed attempt: FirstDelay doubling
+// up to MaxDelay, with the Jitter share of it drawn at random.
 func (t *RetryTransport) retryDelay(n int) time.Duration {
-	d := min(retryFirstDelay<<min(n-1, 8), retryMaxDelay)
-	return d/2 + t.random(d/2+1)
+	first, max := t.FirstDelay, t.MaxDelay
+	if first <= 0 {
+		first = DefaultRetryFirstDelay
+	}
+	if max <= 0 {
+		max = DefaultRetryMaxDelay
+	}
+	d := min(first, max)
+	for i := 1; i < n && d < max; i++ {
+		d = min(2*d, max)
+	}
+	share := time.Duration(float64(d) * t.jitterShare())
+	return d - share + t.random(share+1)
+}
+
+// jitterShare is Jitter within 0 to 1, with NaN as 0.
+func (t *RetryTransport) jitterShare() float64 {
+	if t.Jitter != t.Jitter || t.Jitter <= 0 {
+		return 0
+	}
+	return min(t.Jitter, 1)
 }
 
 func (t *RetryTransport) base() http.RoundTripper {

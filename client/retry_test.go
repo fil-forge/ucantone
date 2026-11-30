@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -128,29 +129,35 @@ func TestRetryTransportStopsAtTheContextDeadline(t *testing.T) {
 	require.Less(t, waited, 3*time.Second)
 }
 
-func TestRetryDelayJitter(t *testing.T) {
+func TestRetryDelay(t *testing.T) {
+	least := func(time.Duration) time.Duration { return 0 }
+	most := func(n time.Duration) time.Duration { return n - 1 }
 	cases := []struct {
-		name     string
-		attempt  int
-		jitter   func(time.Duration) time.Duration
-		expected time.Duration
+		name      string
+		transport RetryTransport
+		attempt   int
+		expected  time.Duration
 	}{
-		{"first retry, least jitter", 1, func(time.Duration) time.Duration { return 0 }, 250 * time.Millisecond},
-		{"first retry, most jitter", 1, func(n time.Duration) time.Duration { return n - 1 }, 500 * time.Millisecond},
-		{"capped retry, least jitter", 20, func(time.Duration) time.Duration { return 0 }, 4 * time.Second},
-		{"capped retry, most jitter", 20, func(n time.Duration) time.Duration { return n - 1 }, 8 * time.Second},
+		{"defaults, first retry, least jitter", RetryTransport{Jitter: 0.5, jitter: least}, 1, 250 * time.Millisecond},
+		{"defaults, first retry, most jitter", RetryTransport{Jitter: 0.5, jitter: most}, 1, 500 * time.Millisecond},
+		{"defaults, capped retry, least jitter", RetryTransport{Jitter: 0.5, jitter: least}, 20, 4 * time.Second},
+		{"defaults, capped retry, most jitter", RetryTransport{Jitter: 0.5, jitter: most}, 20, 8 * time.Second},
+		{"no jitter is exact", RetryTransport{jitter: most}, 3, 2 * time.Second},
+		{"NaN jitter is exact", RetryTransport{Jitter: math.NaN(), jitter: most}, 3, 2 * time.Second},
+		{"jitter above 1 counts as 1", RetryTransport{Jitter: 2, jitter: least}, 1, 0},
+		{"custom first and max delays", RetryTransport{FirstDelay: time.Second, MaxDelay: 3 * time.Second}, 3, 3 * time.Second},
+		{"custom jitter", RetryTransport{Jitter: 0.25, jitter: least}, 2, 750 * time.Millisecond},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &RetryTransport{jitter: tc.jitter}
-			require.Equal(t, tc.expected, rt.retryDelay(tc.attempt))
+			require.Equal(t, tc.expected, tc.transport.retryDelay(tc.attempt))
 		})
 	}
 }
 
 // TestRetryDelayVaries pins that the real jitter spreads retries out.
 func TestRetryDelayVaries(t *testing.T) {
-	rt := &RetryTransport{}
+	rt := &RetryTransport{Jitter: DefaultRetryJitter}
 	seen := map[time.Duration]bool{}
 	for range 20 {
 		seen[rt.retryDelay(3)] = true
@@ -159,11 +166,12 @@ func TestRetryDelayVaries(t *testing.T) {
 }
 
 // instantRetry is a RetryTransport on a fake clock that each wait advances,
-// with every delay at the short end of its jitter.
+// with the default jitter and every delay at the short end of it.
 func instantRetry(t *testing.T) *RetryTransport {
 	t.Helper()
 	clock := time.Now()
 	return &RetryTransport{
+		Jitter: DefaultRetryJitter,
 		now:    func() time.Time { return clock },
 		jitter: func(time.Duration) time.Duration { return 0 },
 		sleep: func(_ context.Context, d time.Duration) error {
