@@ -10,6 +10,7 @@ type httpClientConfig struct {
 	client    *http.Client
 	codec     transport.OutboundCodec[*http.Request, *http.Response]
 	listeners []EventListener
+	retry     bool
 }
 
 type HTTPOption func(*httpClientConfig)
