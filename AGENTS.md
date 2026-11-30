@@ -99,8 +99,13 @@ holds the wire structs and their generated codecs.
   service that wants the rejections logged adds its own middleware outermost.
   `client/` — `NewHTTP(url)`; `ExecuteBatch` is
   the primitive and `Execute` a batch of one; `client.New(transport, codec)`
-  for other transports. `transport/` — the inbound/outbound codec interfaces;
-  HTTP bodies are DAG-CBOR containers.
+  for other transports. `WithRetry()` resends a request answered 502, 503
+  or 504, from 500 ms doubling to 8 s with half of each delay drawn at
+  random, for up to 45 seconds; its options `RetryBudget`, `RetryDelays`
+  and `RetryJitter` change those, and a `RetryTransport` also works on its
+  own as an `http.Client`'s transport. `transport/` — the inbound/outbound codec
+  interfaces; HTTP bodies are DAG-CBOR containers, and a response that is
+  neither 2xx nor DAG-CBOR decodes to an `*HTTPStatusError` naming the status.
 - `binding/` — `Bind[Args, OK](cmd)`: one typed definition of a command that
   gives you `Invoke`, `Delegate`, `Route`/`Handler`,
   `BatchRoute`/`BatchHandler` and `Unpack`. Downstream
