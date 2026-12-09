@@ -2,6 +2,7 @@ package validator_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,43 @@ func TestValidateReceipt(t *testing.T) {
 		})
 		err = validator.ValidateReceipt(t.Context(), rcpt, validator.WithDIDResolver(resolver))
 		require.Equal(t, verrs.InvalidSignatureErrorName, name(err))
+	})
+
+	t.Run("uses the issuer's keys for invoking", func(t *testing.T) {
+		rcpt, err := receipt.IssueOK(executor, ran, &datamodel.Map{})
+		require.NoError(t, err)
+
+		// The issuer's document lists its key for invoking only, then for
+		// delegating only. A relationship that is declared empty endorses
+		// no key.
+		doc, err := key.Resolver.Resolve(t.Context(), executor.DID())
+		require.NoError(t, err)
+		encoded, err := json.Marshal(doc)
+		require.NoError(t, err)
+		with := func(emptied string) validator.Option {
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &fields))
+			fields[emptied] = []any{}
+			changed, err := json.Marshal(fields)
+			require.NoError(t, err)
+			var d did.Document
+			require.NoError(t, json.Unmarshal(changed, &d))
+			return validator.WithDIDResolver(did.ResolverFunc(func(context.Context, did.DID) (did.Document, error) {
+				return d, nil
+			}))
+		}
+
+		require.NoError(t, validator.ValidateReceipt(t.Context(), rcpt, with("capabilityDelegation")))
+		err = validator.ValidateReceipt(t.Context(), rcpt, with("capabilityInvocation"))
+		require.Equal(t, verrs.InvalidSignatureErrorName, name(err))
+	})
+
+	t.Run("names the receipt that has expired", func(t *testing.T) {
+		rcpt, err := receipt.IssueOK(executor, ran, &datamodel.Map{}, receipt.WithExpiration(now-1))
+		require.NoError(t, err)
+		err = validator.ValidateReceipt(t.Context(), rcpt, validator.WithValidationTime(now))
+		require.ErrorContains(t, err, "receipt")
+		require.ErrorContains(t, err, rcpt.Link().String())
 	})
 
 	t.Run("rejects a receipt that has expired", func(t *testing.T) {

@@ -12,7 +12,6 @@ import (
 	"github.com/fil-forge/ucantone/did"
 	"github.com/fil-forge/ucantone/ipld/datamodel"
 	"github.com/fil-forge/ucantone/ucan"
-	"github.com/fil-forge/ucantone/ucan/invocation"
 	"github.com/fil-forge/ucantone/ucan/token"
 	verrs "github.com/fil-forge/ucantone/validator/errors"
 	"github.com/fil-forge/ucantone/varsig/algorithm/nonstandard"
@@ -104,26 +103,49 @@ func ValidateToken(
 // by its issuer. To be valid, a receipt must have a valid signature from its
 // issuer and not be expired.
 //
-// A receipt is an invocation of /ucan/assert/receipt on the wire, and is
-// verified as one: the signature must be by a key the issuer's DID document
-// authorizes to invoke. It does not say that the issuer is who should have
-// run the task: compare [ucan.Receipt.Issuer] with the executor expected.
+// A receipt is an invocation of /ucan/assert/receipt on the wire, and its
+// signature is verified as an invocation's is: it must be by a key the
+// issuer's DID document authorizes to invoke. It does not say that the
+// issuer is who should have run the task: compare [ucan.Receipt.Issuer] with
+// the executor expected.
 func ValidateReceipt(
 	ctx context.Context,
 	rcpt ucan.Receipt,
 	options ...Option,
 ) error {
-	tok, err := invocation.Decode(rcpt.Bytes())
+	cfg := makeCfg(options...)
+
+	// To be valid, a receipt must have a valid signature from its issuer...
+	err := verifyTokenSignature(ctx, rcpt, cfg)
 	if err != nil {
-		return fmt.Errorf("decoding receipt as a token: %w", err)
+		return err
 	}
-	return ValidateToken(ctx, tok, options...)
+
+	// ...and not be expired.
+	return ValidateNotExpired(rcpt, cfg.validationTime)
 }
 
-// verifyTokenSignature verifies the token was signed by the passed verifier.
-func verifyTokenSignature(ctx context.Context, tok ucan.Token, cfg validationConfig) error {
+// Signed is what a UCAN offers for its signature to be verified. An
+// invocation, a delegation and a receipt each do.
+type Signed interface {
+	verrs.Issued
+	token.Signed
+}
+
+// Expiring is what a UCAN offers for its expiry to be checked. An invocation,
+// a delegation and a receipt each do.
+type Expiring = verrs.Expiring
+
+// verifyTokenSignature verifies the token was signed by its issuer.
+func verifyTokenSignature(ctx context.Context, tok Signed, cfg validationConfig) error {
 	if tok.Signature().Header().SignatureAlgorithm() == nonstandard.NonStandard {
-		return cfg.verifyNonStandardSignature(ctx, tok, cfg.metadata)
+		// A non-standard signature is verified by the caller's own function,
+		// which takes a token. A receipt is not one.
+		t, ok := tok.(ucan.Token)
+		if !ok {
+			return verrs.NewUnverifiableSignatureError(tok, fmt.Errorf("no non-standard signature verifier for %T", tok))
+		}
+		return cfg.verifyNonStandardSignature(ctx, t, cfg.metadata)
 	}
 
 	doc, err := cfg.didResolver.Resolve(ctx, tok.Issuer())
@@ -138,6 +160,9 @@ func verifyTokenSignature(ctx context.Context, tok ucan.Token, cfg validationCon
 		verRel = doc.CapabilityInvocation
 	case ucan.Delegation:
 		verRel = doc.CapabilityDelegation
+	case ucan.Receipt:
+		// A receipt is an invocation of /ucan/assert/receipt.
+		verRel = doc.CapabilityInvocation
 	default:
 		return fmt.Errorf("unsupported token type: %T", tok)
 	}
@@ -297,7 +322,7 @@ func ProofsFromContainer(c ucan.Container) ProofResolverFunc {
 	}
 }
 
-func ValidateNotExpired(token ucan.Token, now ucan.UnixTimestamp) error {
+func ValidateNotExpired(token Expiring, now ucan.UnixTimestamp) error {
 	exp := token.Expiration()
 	if exp == nil {
 		return nil
