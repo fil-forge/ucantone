@@ -76,7 +76,8 @@ holds the wire structs and their generated codecs.
     helpers.
 - `validator/` — `ValidateInvocation`/`ValidateToken`: signature
   verification via DID resolution, proof-chain walk, attenuation and policy
-  checks, time bounds. Options: `WithProofResolver`, `WithDIDResolver`,
+  checks, time bounds. `ValidateReceipt` checks a receipt's signature and
+  expiry. Options: `WithProofResolver`, `WithDIDResolver`,
   `WithVerifierFactories`, `WithValidationTime`,
   `WithNonStandardSignatureVerifier`. Typed failures in `validator/errors`.
 - `execution/` — `Request`/`Response`/`Executor`/`HandlerFunc` for a single

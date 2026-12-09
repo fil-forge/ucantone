@@ -12,6 +12,7 @@ import (
 	"github.com/fil-forge/ucantone/did"
 	"github.com/fil-forge/ucantone/ipld/datamodel"
 	"github.com/fil-forge/ucantone/ucan"
+	"github.com/fil-forge/ucantone/ucan/invocation"
 	"github.com/fil-forge/ucantone/ucan/token"
 	verrs "github.com/fil-forge/ucantone/validator/errors"
 	"github.com/fil-forge/ucantone/varsig/algorithm/nonstandard"
@@ -97,6 +98,26 @@ func ValidateToken(
 	}
 
 	return nil
+}
+
+// ValidateReceipt determines whether a [ucan.Receipt] is a valid attestation
+// by its issuer. To be valid, a receipt must have a valid signature from its
+// issuer and not be expired.
+//
+// A receipt is an invocation of /ucan/assert/receipt on the wire, and is
+// verified as one: the signature must be by a key the issuer's DID document
+// authorizes to invoke. It does not say that the issuer is who should have
+// run the task: compare [ucan.Receipt.Issuer] with the executor expected.
+func ValidateReceipt(
+	ctx context.Context,
+	rcpt ucan.Receipt,
+	options ...Option,
+) error {
+	tok, err := invocation.Decode(rcpt.Bytes())
+	if err != nil {
+		return fmt.Errorf("decoding receipt as a token: %w", err)
+	}
+	return ValidateToken(ctx, tok, options...)
 }
 
 // verifyTokenSignature verifies the token was signed by the passed verifier.
