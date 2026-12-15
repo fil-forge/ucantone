@@ -34,11 +34,33 @@ func NewDIDKeyResolutionError(d did.DID, cause error) edm.ErrorModelWithCause {
 
 const ExpiredErrorName = "Expired"
 
-func NewExpiredError(t ucan.Token) edm.ErrorModel {
+// Expiring is a UCAN that can expire: an invocation, a delegation or a
+// receipt.
+type Expiring interface {
+	// Link is the link of the UCAN.
+	Link() cid.Cid
+	// Expiration is the time at which the UCAN stops being valid, or nil
+	// when it does not expire.
+	Expiration() *ucan.UnixTimestamp
+}
+
+// Issued is a UCAN that names who issued it: an invocation, a delegation or
+// a receipt.
+type Issued interface {
+	// Link is the link of the UCAN.
+	Link() cid.Cid
+	// Issuer is the DID of the principal that signed the UCAN.
+	Issuer() did.DID
+}
+
+func NewExpiredError(t Expiring) edm.ErrorModel {
 	var name string
-	if _, ok := t.(ucan.Invocation); ok {
+	switch t.(type) {
+	case ucan.Invocation:
 		name = "invocation"
-	} else {
+	case ucan.Receipt:
+		name = "receipt"
+	default:
 		name = "proof"
 	}
 	return edm.ErrorModel{
@@ -65,7 +87,7 @@ type VMRejection struct {
 	Reason string
 }
 
-func NewInvalidSignatureError(token ucan.Token, rejections []VMRejection) edm.ErrorModel {
+func NewInvalidSignatureError(token Issued, rejections []VMRejection) edm.ErrorModel {
 	issuer := token.Issuer()
 	var message strings.Builder
 	message.WriteString(strings.Join([]string{
@@ -83,7 +105,7 @@ func NewInvalidSignatureError(token ucan.Token, rejections []VMRejection) edm.Er
 
 const UnverifiableSignatureErrorName = "UnverifiableSignature"
 
-func NewUnverifiableSignatureError(token ucan.Token, cause error) edm.ErrorModelWithCause {
+func NewUnverifiableSignatureError(token Issued, cause error) edm.ErrorModelWithCause {
 	issuer := token.Issuer()
 	return edm.ErrorModelWithCause{
 		ErrorName: UnverifiableSignatureErrorName,
