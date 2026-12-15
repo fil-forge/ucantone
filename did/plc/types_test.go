@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"io"
 	"testing"
+	"testing/cryptotest"
 
 	"github.com/fil-forge/ucantone/did"
 	"github.com/fil-forge/ucantone/did/plc"
 	"github.com/fil-forge/ucantone/testutil"
 	cid "github.com/ipfs/go-cid"
+	"github.com/multiformats/go-multibase"
 	multihash "github.com/multiformats/go-multihash/core"
+	"github.com/multiformats/go-varint"
 	"github.com/stretchr/testify/require"
 )
 
@@ -344,6 +347,45 @@ func TestSerializationRoundTrip(t *testing.T) {
 			var got plc.SignedOperation
 			roundTripDagJSON(t, op, &got)
 			require.Equal(t, op, &got)
+		})
+	})
+
+	// A did:key for a 1,665-byte public key under the private-use multicodec
+	// 0x300000 is 2,289 characters, longer than the 2,048 characters
+	// DID.UnmarshalCBOR used to accept.
+	t.Run("SignedOperation with a 2,289-character did:key", func(t *testing.T) {
+		cryptotest.SetGlobalRandom(t, 1)
+		pub := make([]byte, 1665)
+		for i := range pub {
+			pub[i] = byte(i)
+		}
+		enc, err := multibase.Encode(multibase.Base58BTC, append(varint.ToUvarint(0x300000), pub...))
+		require.NoError(t, err)
+		long, err := did.Parse("did:key:" + enc)
+		require.NoError(t, err)
+		require.Len(t, long.String(), 2289)
+
+		signer := testutil.RandomMultikeySigner(t)
+		unsigned, err := plc.NewOperation(
+			nil,
+			plc.WithVerificationMethods(map[string]did.DID{"atproto": vm, "wrap": long}),
+			plc.WithRotationKeys(rk),
+		)
+		require.NoError(t, err)
+		op, err := plc.SignOperation(signer, unsigned)
+		require.NoError(t, err)
+
+		t.Run("CBOR", func(t *testing.T) {
+			var got plc.SignedOperation
+			roundTripCBOR(t, op, &got)
+			require.Equal(t, op, &got)
+			require.NoError(t, plc.VerifyOperationSignature(signer.Verifier(), &got))
+		})
+		t.Run("DagJSON", func(t *testing.T) {
+			var got plc.SignedOperation
+			roundTripDagJSON(t, op, &got)
+			require.Equal(t, op, &got)
+			require.NoError(t, plc.VerifyOperationSignature(signer.Verifier(), &got))
 		})
 	})
 

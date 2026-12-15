@@ -1,10 +1,13 @@
 package did_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	cbg "github.com/whyrusleeping/cbor-gen"
 
 	"github.com/fil-forge/ucantone/did"
 )
@@ -190,4 +193,28 @@ func TestRoundtripJSON(t *testing.T) {
 	require.Equal(t, obj.UndefID, out.UndefID)
 	require.Equal(t, obj.OptionalPresentID.String(), out.OptionalPresentID.String())
 	require.Nil(t, out.OptionalAbsentID)
+}
+
+func TestUnmarshalCBORLengthBound(t *testing.T) {
+	encode := func(t *testing.T, n int) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		cw := cbg.NewCborWriter(&buf)
+		require.NoError(t, cw.WriteMajorTypeHeader(cbg.MajTextString, uint64(n)))
+		_, err := cw.WriteString("did:web:" + strings.Repeat("a", n-len("did:web:")))
+		require.NoError(t, err)
+		return buf.Bytes()
+	}
+
+	t.Run("accepts a DID of cbg.MaxLength characters", func(t *testing.T) {
+		var d did.DID
+		require.NoError(t, d.UnmarshalCBOR(bytes.NewReader(encode(t, cbg.MaxLength))))
+		require.Len(t, d.String(), cbg.MaxLength)
+	})
+
+	t.Run("rejects a DID one character longer", func(t *testing.T) {
+		var d did.DID
+		err := d.UnmarshalCBOR(bytes.NewReader(encode(t, cbg.MaxLength+1)))
+		require.ErrorContains(t, err, "too long")
+	})
 }

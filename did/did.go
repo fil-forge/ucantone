@@ -116,7 +116,7 @@ func (d *DID) UnmarshalCBOR(r io.Reader) error {
 		if err := cr.UnreadByte(); err != nil {
 			return err
 		}
-		str, err := cbg.ReadStringWithMax(cr, 2048)
+		str, err := cbg.ReadStringWithMax(cr, cbg.MaxLength)
 		if err != nil {
 			return err
 		}
