@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -196,6 +197,24 @@ func TestHTTPOutboundCodec(t *testing.T) {
 		_, err = transport.DefaultHTTPOutboundCodec.Decode(&r)
 		require.Error(t, err)
 		require.ErrorContains(t, err, "invalid content type")
+		require.True(t, body.closed, "body must be closed when decoding fails")
+	})
+
+	t.Run("decode an error page names its status", func(t *testing.T) {
+		body := &closeRecorder{Reader: strings.NewReader("<html>503 Service Temporarily Unavailable</html>")}
+		r := http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{},
+			Body:       body,
+		}
+		r.Header.Set("Content-Type", "text/html")
+
+		_, err := transport.DefaultHTTPOutboundCodec.Decode(&r)
+
+		var statusErr *transport.HTTPStatusError
+		require.ErrorAs(t, err, &statusErr)
+		require.Equal(t, &transport.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, ContentType: "text/html"}, statusErr)
+		require.EqualError(t, err, `unexpected HTTP status 503 Service Unavailable (content type "text/html")`)
 		require.True(t, body.closed, "body must be closed when decoding fails")
 	})
 

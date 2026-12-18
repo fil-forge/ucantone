@@ -99,9 +99,16 @@ func (h *HTTPOutboundCodec) Encode(ctx context.Context, c ucan.Container) (*http
 // Decode reads a container from the response body. On success the returned
 // [HTTPResponseContainer] owns the body and the caller closes it; on failure
 // the body is closed here, since the caller never receives anything to close.
+//
+// A response that is neither 2xx nor DAG-CBOR, such as a load balancer's HTML
+// error page, fails with an [*HTTPStatusError] naming its status, which
+// callers can test for with errors.As.
 func (h *HTTPOutboundCodec) Decode(r *http.Response) (ucan.Container, error) {
 	if r.Header.Get("Content-Type") != dagcbor.ContentType {
 		closeBody(r)
+		if r.StatusCode != 0 && (r.StatusCode < 200 || r.StatusCode > 299) {
+			return nil, &HTTPStatusError{StatusCode: r.StatusCode, ContentType: r.Header.Get("Content-Type")}
+		}
 		return nil, fmt.Errorf("invalid content type %q, expected %q", r.Header.Get("Content-Type"), dagcbor.ContentType)
 	}
 	ct := container.Container{}
@@ -110,6 +117,18 @@ func (h *HTTPOutboundCodec) Decode(r *http.Response) (ucan.Container, error) {
 		return nil, fmt.Errorf("unmarshaling response container: %w", err)
 	}
 	return &HTTPResponseContainer{Container: &ct, Response: r}, nil
+}
+
+// HTTPStatusError is the error for a response that is neither 2xx nor
+// DAG-CBOR, which carries no UCAN container to decode.
+type HTTPStatusError struct {
+	StatusCode  int
+	ContentType string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("unexpected HTTP status %d %s (content type %q)",
+		e.StatusCode, http.StatusText(e.StatusCode), e.ContentType)
 }
 
 func closeBody(r *http.Response) {
