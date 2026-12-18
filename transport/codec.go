@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -82,17 +83,19 @@ func (h *HTTPOutboundCodec) Encode(ctx context.Context, c ucan.Container) (*http
 			container.WithReceipts(c.Receipts()...),
 		)
 	}
+	// The body is buffered rather than streamed so the request has a
+	// GetBody: net/http needs it to resend a request on a new connection,
+	// as after an HTTP/2 GOAWAY, once the body has been written.
+	var body bytes.Buffer
+	if err := ct.MarshalCBOR(&body); err != nil {
+		return nil, fmt.Errorf("marshaling request container: %w", err)
+	}
 	// The URL is the transport's to set.
-	r, w := io.Pipe()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", r)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(body.Bytes()))
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", dagcbor.ContentType)
-	go func() {
-		err := ct.MarshalCBOR(w)
-		w.CloseWithError(err)
-	}()
 	return req, nil
 }
 
