@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -226,6 +227,76 @@ func TestHTTPOutboundCodec(t *testing.T) {
 		require.ErrorContains(t, err, "unmarshaling response")
 		require.True(t, body.closed, "body must be closed when decoding fails")
 	})
+
+	statusCases := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+	}{
+		{"an HTML 503 page", http.StatusServiceUnavailable, "text/html", "<html>503 Service Temporarily Unavailable</html>"},
+		{"a 502 with no content type", http.StatusBadGateway, "", ""},
+		{"a 500 with an empty DAG-CBOR body", http.StatusInternalServerError, dagcbor.ContentType, ""},
+	}
+	for _, tc := range statusCases {
+		t.Run("decode "+tc.name+" fails with its status", func(t *testing.T) {
+			r := statusResponse(tc.status, tc.contentType, strings.NewReader(tc.body))
+
+			_, err := transport.DefaultHTTPOutboundCodec.Decode(r)
+
+			var statusErr *transport.HTTPStatusError
+			require.ErrorAs(t, err, &statusErr)
+			require.Equal(t, &transport.HTTPStatusError{StatusCode: tc.status, ContentType: tc.contentType}, statusErr)
+		})
+		t.Run("decode "+tc.name+" closes the body", func(t *testing.T) {
+			body := &closeRecorder{Reader: strings.NewReader(tc.body)}
+			r := statusResponse(tc.status, tc.contentType, body)
+
+			_, _ = transport.DefaultHTTPOutboundCodec.Decode(r)
+
+			require.True(t, body.closed, "body must be closed when decoding fails")
+		})
+	}
+
+	t.Run("decode a 200 with the wrong content type keeps the content type error", func(t *testing.T) {
+		r := statusResponse(http.StatusOK, "text/html", strings.NewReader("<html></html>"))
+
+		_, err := transport.DefaultHTTPOutboundCodec.Decode(r)
+
+		require.EqualError(t, err, `invalid content type "text/html", expected "application/vnd.ipld.dag-cbor"`)
+	})
+
+	t.Run("decode a non-2xx DAG-CBOR container returns its receipts", func(t *testing.T) {
+		ctBytes, err := container.Encode(container.Raw, container.New(container.WithReceipts(rec)))
+		require.NoError(t, err)
+		r := statusResponse(http.StatusNotFound, dagcbor.ContentType, bytes.NewReader(ctBytes[1:]))
+
+		dct, err := transport.DefaultHTTPOutboundCodec.Decode(r)
+		require.NoError(t, err)
+
+		require.Equal(t, rec.Link(), dct.Receipts()[0].Link())
+	})
+}
+
+func TestHTTPStatusErrorMessage(t *testing.T) {
+	err := &transport.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, ContentType: "text/html"}
+
+	require.EqualError(t, err, `unexpected HTTP status 503 Service Unavailable (content type "text/html")`)
+}
+
+func statusResponse(status int, contentType string, body io.Reader) *http.Response {
+	r := &http.Response{
+		StatusCode: status,
+		Header:     http.Header{},
+		Body:       io.NopCloser(body),
+	}
+	if closer, ok := body.(io.ReadCloser); ok {
+		r.Body = closer
+	}
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	return r
 }
 
 // closeRecorder is a response body that remembers whether it was closed.
