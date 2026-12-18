@@ -161,6 +161,21 @@ func TestHTTPOutboundCodec(t *testing.T) {
 		require.Equal(t, del.Link(), dct.Delegations()[0].Link())
 	})
 
+	t.Run("encode a body that can be resent", func(t *testing.T) {
+		ct := container.New(container.WithDelegations(del), container.WithInvocations(inv))
+		r, err := transport.DefaultHTTPOutboundCodec.Encode(t.Context(), ct)
+		require.NoError(t, err)
+		first, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		resent, err := r.GetBody()
+		require.NoError(t, err)
+		second, err := io.ReadAll(resent)
+		require.NoError(t, err)
+
+		require.Equal(t, first, second)
+	})
+
 	t.Run("decode", func(t *testing.T) {
 		ct := container.New(container.WithReceipts(rec))
 
